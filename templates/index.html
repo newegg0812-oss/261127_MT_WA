@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>대한민국 철도 실시간 시각화 &amp; 연속 열차 시뮬레이션</title>
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+        crossorigin=""
+    >
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="app-shell">
+        <!-- 상단 반응형 헤더 -->
+        <header class="top-header">
+            <div class="header-left">
+                <button
+                    type="button"
+                    id="sidebarToggleBtn"
+                    class="icon-btn"
+                    aria-label="제어 패널 열기/닫기"
+                    aria-expanded="true"
+                >
+                    <span class="hamburger-icon" aria-hidden="true"></span>
+                </button>
+                <div class="brand">
+                    <span class="brand-badge" aria-hidden="true">KTX</span>
+                    <div>
+                        <h1 class="brand-title">대한민국 철도 실시간 시뮬레이션</h1>
+                        <p class="brand-subtitle">5km 영향권 분석 · 연속 열차 운행 모니터링</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="header-stats" aria-label="요약 지표">
+                <div class="stat-pill">
+                    <span class="stat-label">노선</span>
+                    <strong id="statRailways">{{ initial_data.stats.railway_count }}개</strong>
+                </div>
+                <div class="stat-pill">
+                    <span class="stat-label">운행 열차</span>
+                    <strong id="statTrains">{{ initial_data.stats.train_count }}대</strong>
+                </div>
+                <div class="stat-pill hide-sm">
+                    <span class="stat-label">5km 격자</span>
+                    <strong id="statGridTotal">{{ initial_data.stats.total_cells }}개</strong>
+                </div>
+                <div class="stat-pill stat-pill--alert hide-md">
+                    <span class="stat-label">중첩 격자</span>
+                    <strong id="statGridOverlap">{{ initial_data.stats.overlap_cells }}개</strong>
+                </div>
+            </div>
+
+            <div class="header-actions">
+                <button type="button" id="quickPlayPauseBtn" class="btn btn-primary btn-sm">
+                    일시정지
+                </button>
+                <a
+                    id="exportFoliumLink"
+                    href="/export-html?trains_per_line={{ trains_per_line }}"
+                    class="btn btn-outline btn-sm hide-sm"
+                    title="Folium 단일 HTML 내보내기"
+                >
+                    HTML 저장
+                </a>
+            </div>
+        </header>
+
+        <!-- 메인 본문 (사이드바 + 지도) -->
+        <div class="workspace">
+            <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+            <aside id="controlSidebar" class="sidebar" aria-label="시뮬레이션 제어 및 현황">
+                <div class="sidebar-scroll">
+                    <!-- 1. 연속 시뮬레이션 제어 -->
+                    <section class="panel-card">
+                        <div class="panel-header">
+                            <h2>연속 열차 시뮬레이션</h2>
+                            <span id="simStatusBadge" class="live-badge">
+                                <span class="pulse-dot"></span> 운행 중
+                            </span>
+                        </div>
+
+                        <div class="control-row">
+                            <button type="button" id="playPauseBtn" class="btn btn-primary flex-1">
+                                일시정지
+                            </button>
+                            <button type="button" id="resetSimBtn" class="btn btn-outline">
+                                초기화
+                            </button>
+                            <button type="button" id="fitBoundsBtn" class="btn btn-outline">
+                                전체보기
+                            </button>
+                        </div>
+
+                        <div class="field-group">
+                            <div class="field-label-row">
+                                <label for="speedSelect">시뮬레이션 배속</label>
+                                <span id="speedValueLabel" class="mono-badge">60x (실시간 가속)</span>
+                            </div>
+                            <div class="segmented-control" role="group" aria-label="배속 선택">
+                                <button type="button" class="seg-btn" data-speed="30">0.5x</button>
+                                <button type="button" class="seg-btn active" data-speed="60">1x</button>
+                                <button type="button" class="seg-btn" data-speed="120">2x</button>
+                                <button type="button" class="seg-btn" data-speed="240">4x</button>
+                                <button type="button" class="seg-btn" data-speed="480">8x</button>
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <div class="field-label-row">
+                                <label for="densitySelect">노선당 연속 투입 열차 수</label>
+                                <span id="densityLabel" class="mono-badge">{{ trains_per_line }}대/노선</span>
+                            </div>
+                            <select id="densitySelect" class="form-select">
+                                <option value="1" {% if trains_per_line == 1 %}selected{% endif %}>노선당 1대 (총 5대)</option>
+                                <option value="2" {% if trains_per_line == 2 %}selected{% endif %}>노선당 2대 (총 10대 · 양방향 교행)</option>
+                                <option value="3" {% if trains_per_line == 3 %}selected{% endif %}>노선당 3대 (총 15대 · 고밀도)</option>
+                                <option value="4" {% if trains_per_line == 4 %}selected{% endif %}>노선당 4대 (총 20대 · 집중 운행)</option>
+                            </select>
+                        </div>
+                    </section>
+
+                    <!-- 2. 레이어 표시 설정 -->
+                    <section class="panel-card">
+                        <div class="panel-header">
+                            <h2>지도 레이어</h2>
+                        </div>
+                        <div class="toggle-list">
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerBaseMap" checked>
+                                <span>기본 지도 (OpenStreetMap)</span>
+                            </label>
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerRailways" checked>
+                                <span>철도 노선 (5개 노선)</span>
+                            </label>
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerBuffer" checked>
+                                <span>철도 5km 영향권 격자</span>
+                            </label>
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerOverlapOnly">
+                                <span>중첩 지역만 강조 보기 (2개 이상)</span>
+                            </label>
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerTrains" checked>
+                                <span>운행 중인 열차</span>
+                            </label>
+                            <label class="toggle-item">
+                                <input type="checkbox" id="layerTrails" checked>
+                                <span>열차 이동 궤적 표시</span>
+                            </label>
+                        </div>
+                    </section>
+
+                    <!-- 3. 노선별 필터 -->
+                    <section class="panel-card">
+                        <div class="panel-header">
+                            <h2>철도 노선 현황</h2>
+                            <button type="button" id="clearRouteFilterBtn" class="text-btn">전체</button>
+                        </div>
+                        <div id="routeList" class="route-list"></div>
+                    </section>
+
+                    <!-- 4. 실시간 열차 목록 -->
+                    <section class="panel-card">
+                        <div class="panel-header">
+                            <h2>실시간 열차 운행 목록</h2>
+                            <span id="followBadge" class="follow-badge hidden">추적 중</span>
+                        </div>
+                        <p class="helper-text">열차를 클릭하면 지도에서 위치를 따라갑니다.</p>
+                        <div id="trainList" class="train-list"></div>
+                    </section>
+                </div>
+            </aside>
+
+            <!-- 지도 영역 -->
+            <main class="map-stage">
+                <div id="map" class="map-canvas" role="application" aria-label="대한민국 철도 지도"></div>
+
+                <!-- 우측 상단 실시간 텔레메트리 HUD -->
+                <div class="map-hud" aria-live="polite">
+                    <span id="hudClock">00:00:00</span>
+                    <span class="hud-divider">|</span>
+                    <span id="hudActiveTrains">운행 {{ initial_data.stats.train_count }}대</span>
+                </div>
+
+                <!-- 반응형 한글 범례 -->
+                <div id="mapLegend" class="map-legend">
+                    <button
+                        type="button"
+                        id="legendToggleBtn"
+                        class="legend-header"
+                        aria-expanded="true"
+                    >
+                        <span>철도 영향권 범례</span>
+                        <span class="legend-chevron" aria-hidden="true">▾</span>
+                    </button>
+                    <div class="legend-body">
+                        <div class="legend-row">
+                            <span class="swatch swatch-single"></span>
+                            <span>비중첩 지역 (5km)</span>
+                        </div>
+                        <div class="legend-row">
+                            <span class="swatch swatch-overlap"></span>
+                            <span>중첩 지역 (5km)</span>
+                        </div>
+                        <div class="legend-row">
+                            <span class="swatch-line"></span>
+                            <span>철도 노선</span>
+                        </div>
+                        <div class="legend-row">
+                            <span class="swatch-train"></span>
+                            <span>운행 중인 열차</span>
+                        </div>
+                        <hr class="legend-sep">
+                        <small class="legend-notes">
+                            ※ 철도 중심선 기준 5km<br>
+                            ※ 격자 단위 근사 분석<br>
+                            ※ 철도 및 열차는 더미데이터
+                        </small>
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script id="initial-map-data" type="application/json">{{ initial_data | tojson }}</script>
+    <script
+        src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+        crossorigin=""
+    ></script>
+    <script src="{{ url_for('static', filename='js/simulation.js') }}"></script>
+</body>
+</html>
